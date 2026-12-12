@@ -303,8 +303,8 @@ def fingerprint(path):
 # test_every_writing_method_is_covered below.
 WRITE_CALLS = {
     "create_engagement": lambda s, e: s.create_engagement("E2", "S2", D, "verify-first"),
-    "add_inventory_entry": lambda s, e: s.add_inventory_entry(
-        e, "A2", "A", "Another.", "UNKNOWN", "src", date=D, actor="t"),
+    "add_inventory_entries": lambda s, e: s.add_inventory_entries(
+        e, [("A2", "A", "Another.", "UNKNOWN", "src", None, None)], date=D, actor="t"),
     "set_entry_label": lambda s, e: s.set_entry_label("A1", "VERIFIED", date=D, actor="t"),
     "update_entry_details": lambda s, e: s.update_entry_details("A1", body="Edited."),
     "add_pack": lambda s, e: s.add_pack(PACK_C),

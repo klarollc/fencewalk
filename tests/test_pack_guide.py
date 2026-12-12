@@ -68,7 +68,7 @@ class PackGuideExampleTest(unittest.TestCase):
         pack_ids = []
         for path in sorted(PACKS_DIR.glob("*.json")):
             pack_ids.append(json.loads(path.read_text(encoding="utf-8"))["pack_id"])
-        self.assertEqual(len(pack_ids), 8)
+        self.assertEqual(len(pack_ids), 9)
         for pack_id in pack_ids:
             self.assertIn(pack_id, text)
 

@@ -13,7 +13,10 @@ called.
 
 import importlib.resources as resources
 import json
+import os
+from contextlib import closing, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .store import Store, _verify_next_seq
 
@@ -138,6 +141,17 @@ def _fixture_pack_path(fixture_dir, name, allowed_roots):
     return path
 
 
+@contextmanager
+def _staged_store(db_path):
+    """Close SQLite before publishing. Keep any sidecars inside the staging directory."""
+    with TemporaryDirectory(dir=db_path.parent) as directory:
+        staged = Path(directory) / "fixture.db"
+        with closing(Store(staged)) as store:
+            yield store
+        # A hard link creates the destination atomically and refuses an existing name.
+        os.link(staged, db_path)
+
+
 def load_fixture(fixture_dir, db_path, pack_roots=()):
     """Build a fresh engagement database at db_path from a fixture directory.
 
@@ -189,8 +203,7 @@ def load_fixture(fixture_dir, db_path, pack_roots=()):
                 f"fix {fix['fix_id']}: unknown pack {fix['rubric_pack_id']}"
             )
 
-    store = Store(db_path)
-    try:
+    with _staged_store(db_path) as store:
         store.init_schema()
         eng_id = store.create_engagement(
             engagement["name"],
@@ -256,6 +269,4 @@ def load_fixture(fixture_dir, db_path, pack_roots=()):
             store.add_verify_next(
                 eng_id, item["seq"], item["unknown"], item["why"], item["cheapest_check"]
             )
-    finally:
-        store.close()
     return eng_id

@@ -457,22 +457,32 @@ class Store:
     def add_inventory_entry(self, engagement_id, entry_id, section, body, label,
                             source, checked_date=None, decay_date=None, *,
                             date, actor):
-        if label not in EVIDENCE_LABELS:
-            raise InvariantError(f"label must be one of {EVIDENCE_LABELS}")
+        row = (entry_id, section, body, label, source, checked_date, decay_date)
+        self.add_inventory_entries(engagement_id, [row], date=date, actor=actor)
+
+    def add_inventory_entries(self, engagement_id, rows, *, date, actor):
+        """Save a batch of inventory entries and initial labels atomically."""
+        rows = tuple(rows)
+        if not rows:
+            return
+        for _, _, _, label, _, _, _ in rows:
+            if label not in EVIDENCE_LABELS:
+                raise InvariantError(f"label must be one of {EVIDENCE_LABELS}")
         self._ensure_migrated()
-        self.conn.execute(
-            "INSERT INTO inventory_entry"
-            " (entry_id, engagement_id, section, body, label, source, checked_date, decay_date)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (entry_id, engagement_id, section, body, label, source,
-             checked_date, decay_date),
-        )
-        self.conn.execute(
-            "INSERT INTO entry_label_history (entry_id, label, date, actor)"
-            " VALUES (?, ?, ?, ?)",
-            (entry_id, label, date, actor),
-        )
-        self.conn.commit()
+        with self.conn:
+            for entry_id, section, body, label, source, checked_date, decay_date in rows:
+                self.conn.execute(
+                    "INSERT INTO inventory_entry"
+                    " (entry_id, engagement_id, section, body, label, source, checked_date, decay_date)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (entry_id, engagement_id, section, body, label, source,
+                     checked_date, decay_date),
+                )
+                self.conn.execute(
+                    "INSERT INTO entry_label_history (entry_id, label, date, actor)"
+                    " VALUES (?, ?, ?, ?)",
+                    (entry_id, label, date, actor),
+                )
 
     def set_entry_label(self, entry_id, label, *, date, actor):
         """The only path that changes an evidence label. Explicit, dated, acted."""

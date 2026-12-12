@@ -25,10 +25,10 @@ dependencies.
 pipx install fencewalk
 ```
 
-That puts a `fencewalk` command on PATH. The tool ships with eight rubric
+That puts a `fencewalk` command on PATH. The tool ships with nine rubric
 packs (FLASH, CISA SCuBA M365 and Google Workspace, ASD, NCSC Cyber
 Essentials, Microsoft Learn Baseline Security Mode, GitHub, and DNS and
-registrar) and the Marigold reference fixture bundled in, so an
+registrar, and a December 2026 IIS flash pack) and the Marigold reference fixture bundled in, so an
 installed run needs no checkout: `fencewalk load-fixture reference-case
 eng.db` works from anywhere, and `fencewalk packs` lists what it ships.
 
@@ -255,7 +255,7 @@ fencewalk load-fixture reference-case /tmp/reference.db
   loaded). With no primary recorded, the default is the
   alphabetically-first loaded pack, as it always was.
 
-Eight packs ship with the tool. The FLASH pack is the ARTEX
+Nine packs ship with the tool. The FLASH pack is the ARTEX
 mitigations rubric: 20 items in 4 groups, from FBI
 FLASH-20261113-001. The SCuBA pack is the CISA SCuBA Microsoft
 365 secure configuration baselines, pinned to ScubaGear **v2.0.0**
@@ -304,11 +304,17 @@ The DNS and registrar pack is the domain, DNS and mail-authentication
 expected state curated from IETF RFCs, CISA BOD 18-01 (US public
 domain) and NCSC guidance (Open Government Licence v3.0), **28 items in
 6 groups**; load it with `fencewalk load-pack <db>
-dns-registrar-security-1.0`.
+dns-registrar-security-1.0`. The IIS flash pack is the IIS /
+classic ASP.NET exposure expected state for the December 2026
+incident, hand-authored from Microsoft's security updates of
+December 8, 2026 (CVE-2026-142748, NemesIIS) and December 10, 2026
+(CVE-2026-105519) and the CISA Known Exploited Vulnerabilities
+entries for both, **19 items in 5 groups**; load it with
+`fencewalk load-pack <db> flash-20261211-001`.
 
 To write a pack of your own for a framework the tool does not
 ship, see `docs/pack-authoring.md` — the format, the rules the
-loader enforces, and the eight shipped packs as worked examples.
+loader enforces, and the nine shipped packs as worked examples.
 
 ```sh
 # List the rubric packs shipped with the tool (read-only)

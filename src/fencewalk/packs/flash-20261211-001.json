@@ -1,0 +1,103 @@
+{
+  "items": [
+    {
+      "group": "Exposure inventory",
+      "item_id": "IIS-EXP-01",
+      "text": "Every server running IIS is enumerated in the engagement inventory, with its hosted sites and applications named."
+    },
+    {
+      "group": "Exposure inventory",
+      "item_id": "IIS-EXP-02",
+      "text": "Every application running on classic ASP.NET (.NET Framework / System.Web) is identified, including applications installed by other products such as Exchange, SharePoint, RD Web Access, and WSUS."
+    },
+    {
+      "group": "Exposure inventory",
+      "item_id": "IIS-EXP-03",
+      "text": "Internet-facing IIS services are distinguished from internal-only services in the inventory."
+    },
+    {
+      "group": "Exposure inventory",
+      "item_id": "IIS-EXP-04",
+      "text": "Servers running IIS that no team claims ownership of are identified and named."
+    },
+    {
+      "group": "Patch and restart state",
+      "item_id": "IIS-PAT-01",
+      "text": "The December 8, 2026 .NET Framework security update (CVE-2026-142748, NemesIIS) is installed on every IIS server."
+    },
+    {
+      "group": "Patch and restart state",
+      "item_id": "IIS-PAT-02",
+      "text": "The December 10, 2026 out-of-band IIS security update (CVE-2026-105519) is installed on every IIS server."
+    },
+    {
+      "group": "Patch and restart state",
+      "item_id": "IIS-PAT-03",
+      "text": "Every patched server has been restarted since the updates were installed, so the fixes are live."
+    },
+    {
+      "group": "Patch and restart state",
+      "item_id": "IIS-PAT-04",
+      "text": "Patch state is evidenced by update history or package records, not by assertion."
+    },
+    {
+      "group": "Authentication surface",
+      "item_id": "IIS-AUTH-01",
+      "text": "Applications using ASP.NET Forms authentication are identified."
+    },
+    {
+      "group": "Authentication surface",
+      "item_id": "IIS-AUTH-02",
+      "text": "Endpoints protected by configuration-based access restrictions (web.config authorization rules) are identified."
+    },
+    {
+      "group": "Authentication surface",
+      "item_id": "IIS-AUTH-03",
+      "text": "Cookieless session modes are disabled, or their use is documented and justified per application."
+    },
+    {
+      "group": "Persistence and compromise",
+      "item_id": "IIS-PER-01",
+      "text": "ASP.NET machine keys have been rotated since the December 2026 updates were applied."
+    },
+    {
+      "group": "Persistence and compromise",
+      "item_id": "IIS-PER-02",
+      "text": "A web-shell hunt has been performed on every IIS server, covering application directories and upload paths."
+    },
+    {
+      "group": "Persistence and compromise",
+      "item_id": "IIS-PER-03",
+      "text": "Machine keys stored in configuration files are inventoried, and ViewState MAC validation is confirmed enabled where ViewState is used."
+    },
+    {
+      "group": "Persistence and compromise",
+      "item_id": "IIS-PER-04",
+      "text": "IIS and application logs covering the exposure window from December 8, 2026 have been reviewed for anomalous requests, or their absence is recorded as a gap."
+    },
+    {
+      "group": "Verification and ownership",
+      "item_id": "IIS-VER-01",
+      "text": "Each item in this pack was re-checked after remediation by a named owner, and the check is dated."
+    },
+    {
+      "group": "Verification and ownership",
+      "item_id": "IIS-VER-02",
+      "text": "Patching is not recorded as remediation for any server until the persistence items (machine-key rotation and web-shell hunt) are also complete for that server."
+    },
+    {
+      "group": "Verification and ownership",
+      "item_id": "IIS-VER-03",
+      "text": "Servers that could not be patched are named, each with a compensating control or an accepted-risk note."
+    },
+    {
+      "group": "Verification and ownership",
+      "item_id": "IIS-VER-04",
+      "text": "The engagement records which servers show evidence of probing or exploitation, separately from which were merely vulnerable."
+    }
+  ],
+  "pack_id": "flash-20261211-001",
+  "source_citation": "Microsoft security updates of Dec 8, 2026 (CVE-2026-142748, 'NemesIIS') and Dec 10, 2026 (CVE-2026-105519); CISA Known Exploited Vulnerabilities catalog entries of Dec 9 and Dec 10, 2026; Searchlight Cyber technical write-up of CVE-2026-142748 (Dec 9, 2026). The items are original expected-state statements written for this pack from the facts reported in these sources; no source text is reproduced. The CISA catalog is a US government work (public domain).",
+  "title": "Flash \u2014 IIS / Classic ASP.NET Exposure (December 2026)",
+  "version": "1.0"
+}

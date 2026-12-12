@@ -13,6 +13,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fencewalk.fixture import load_fixture
 from fencewalk.store import Store
@@ -98,6 +99,41 @@ class LoaderOverrideTest(unittest.TestCase):
         finally:
             store.close()
         return packs, chains, fixes, coverage_packs
+
+    def test_late_failure_cleans_up_and_allows_retry(self):
+        fx = self.build([chain("A")], [fix("F-1", ["P-1"])])
+        before = set(self.root.iterdir())
+        with patch.object(Store, "add_fix", side_effect=RuntimeError("late failure")):
+            with self.assertRaisesRegex(RuntimeError, "late failure"):
+                self.load(fx)
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.assertIn("F-1", self.load(fx)[2])
+        self.assertEqual(set(self.root.iterdir()), before | {self.root / "eng.db"})
+
+    def test_existing_destination_preserved(self):
+        fx = self.build([], [])
+        db = self.root / "eng.db"
+        db.write_bytes(b"existing")
+        with self.assertRaises(FileExistsError):
+            self.load(fx)
+        self.assertEqual(db.read_bytes(), b"existing")
+
+    def test_destination_created_during_load_wins(self):
+        fx = self.build([chain("A")], [])
+        db = self.root / "eng.db"
+        before = set(self.root.iterdir())
+        original = Store.add_chain
+
+        def competing_writer(store, *args, **kwargs):
+            with db.open("xb") as out:
+                out.write(b"competing writer")
+            return original(store, *args, **kwargs)
+
+        with patch.object(Store, "add_chain", competing_writer):
+            with self.assertRaises(FileExistsError):
+                self.load(fx)
+        self.assertEqual(db.read_bytes(), b"competing writer")
+        self.assertEqual(set(self.root.iterdir()), before | {db})
 
     def test_defaults_unchanged_without_overrides(self):
         fx = self.build([chain("A", "P-1"), chain("B")],

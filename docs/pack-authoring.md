@@ -2,7 +2,7 @@
 
 A rubric pack is a single JSON file of requirements that Fencewalk
 scores an engagement against. Packs are data, not code: the tool
-ships eight in `src/fencewalk/packs/`, loads any of them into an
+ships nine in `src/fencewalk/packs/`, loads any of them into an
 engagement database with `load-pack`, and never runs anything from a
 pack. This guide specifies the format completely, so you can write a
 pack for a framework the tool does not ship — and have it load the
@@ -122,13 +122,13 @@ the format, not an afterthought:
 
 - Embed only material you may redistribute: openly licensed
   (CC0, CC BY with attribution, OGL with acknowledgement) or public
-  domain. The eight shipped packs are CISA SCuBA for Microsoft 365
+  domain. The nine shipped packs are CISA SCuBA for Microsoft 365
   and Google Workspace (CC0 1.0), the ASD
   Blueprint (CC BY 4.0, attributed in the citation), NCSC Cyber
   Essentials (OGL v3.0), Microsoft Learn text (CC BY 4.0), GitHub
   Docs (CC BY 4.0, attributed in the citation), IETF RFCs with CISA
   and NCSC guidance (the DNS pack: US public domain and OGL v3.0),
-  and an FBI FLASH advisory (US public domain, TLP:CLEAR).
+  and an FBI FLASH advisory (US public domain, TLP:CLEAR), and a hand-authored IIS flash pack whose items are original statements written from the facts in Microsoft's December 2026 security advisories, CISA's Known Exploited Vulnerabilities catalog (US public domain), and Searchlight Cyber's published research, with no source text reproduced.
 - `source_citation` carries the full citation: the source, its
   version and date, where it was taken from, and its licence,
   including any attribution the licence requires.
@@ -139,11 +139,12 @@ the format, not an afterthought:
 - If you cannot state the licence in the citation, do not ship the
   pack.
 
-## The eight shipped packs, as worked examples
+## The nine shipped packs, as worked examples
 
 | pack_id | items | groups | derived how |
 |---|---|---|---|
 | `flash-20261113-001` | 20 | 4 | Hand-authored from the FBI FLASH-20261113-001 advisory's mitigation list; ids `R-1.1` style. |
+| `flash-20261211-001` | 19 | 5 | Hand-authored from Microsoft's December 8 and 10, 2026 security updates and CISA KEV entries for CVE-2026-142748 (NemesIIS) and CVE-2026-105519 into expected-state statements for IIS / classic ASP.NET exposure; ids `IIS-EXP-01` style. |
 | `scuba-m365-v2.0.0` | 109 | 7 | By rule from the ScubaGear v2.0.0 baseline files: one item per policy heading, the policy statement as text, licence requirements appended as a ` License: ` suffix. |
 | `asd-secure-cloud-identity-1.4` | 60 | 8 | Adapted from the ASD Blueprint's Entra ID configuration pages into expected-state statements. |
 | `ncsc-cyber-essentials-3.3` | 39 | 5 | One item per requirement in the Cyber Essentials requirements document. |

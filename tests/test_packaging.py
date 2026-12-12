@@ -45,7 +45,7 @@ class PackagingDeclarationTest(unittest.TestCase):
         self.assertIn('version = {attr = "fencewalk.__version__"}', text)
         self.assertNotIn('version = "0.1.0"', text)
         self.assertNotIn('version = "0.0.1"', text)
-        self.assertEqual(__version__, "0.6.2")
+        self.assertEqual(__version__, "0.6.3")
 
     def test_package_data_declared(self):
         text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -71,14 +71,15 @@ class BundledDataCountTest(unittest.TestCase):
     globs ship every pack file and every file of every bundled
     fixture directory, so these counts are the wheel's counts."""
 
-    def test_eight_packs_ship(self):
-        self.assertEqual(len(bundled_pack_names()), 8)
+    def test_nine_packs_ship(self):
+        self.assertEqual(len(bundled_pack_names()), 9)
         self.assertEqual(
             bundled_pack_names(),
             sorted(p.name for p in (PACKAGE_DIR / "packs").glob("*.json")),
         )
         self.assertIn("github-org-security-1.0.json", bundled_pack_names())
         self.assertIn("dns-registrar-security-1.0.json", bundled_pack_names())
+        self.assertIn("flash-20261211-001.json", bundled_pack_names())
         self.assertIn("scuba-gws-v1.1.0.json", bundled_pack_names())
 
     def test_45_fixture_files_ship(self):

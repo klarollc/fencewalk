@@ -183,6 +183,7 @@ def import_inventory(store, engagement_id, md_path, *, date, actor):
         raise InvariantError("import-inventory requires an empty inventory")
     text = md_path.read_text(encoding="utf-8")
     entries, skipped, preamble_lines = parse_inventory_markdown(text)
+    rows = []
     per_section = {}
     label_tallies = {}
     unlabeled = 0
@@ -199,21 +200,13 @@ def import_inventory(store, engagement_id, md_path, *, date, actor):
             source = f"imported from {md_path.name}"
         if entry["verified_date_not_parsed"]:
             not_parsed += 1
-        entry_id = store.next_entry_id(entry["section"])
-        store.add_inventory_entry(
-            engagement_id,
-            entry_id,
-            entry["section"],
-            entry["body"],
-            label,
-            source,
-            entry["checked_date"],
-            None,
-            date=date,
-            actor=actor,
-        )
-        per_section[entry["section"]] = per_section.get(entry["section"], 0) + 1
+        section = entry["section"]
+        per_section[section] = per_section.get(section, 0) + 1
+        entry_id = f"{section}{per_section[section]}"
+        rows.append((entry_id, section, entry["body"], label, source,
+                     entry["checked_date"], None))
         label_tallies[label] = label_tallies.get(label, 0) + 1
+    store.add_inventory_entries(engagement_id, rows, date=date, actor=actor)
     return {
         "file_name": md_path.name,
         "per_section": per_section,
