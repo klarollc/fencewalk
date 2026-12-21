@@ -144,7 +144,8 @@ holds the rubric packs as data files; `src/fencewalk/fixtures/`
 holds the bundled fixtures: the reference case, wholly fictional,
 with its provenance note (`PROVENANCE.md`), and the others each with
 a scrub audit note (`SCRUB.md`); `tests/` holds stdlib `unittest`
-suites.
+suites, run from a checkout with
+`PYTHONPATH=src python -m unittest discover -s tests`.
 
 ### Engagement registry
 
