@@ -1212,10 +1212,10 @@ def build_parser():
     p_vn.add_argument("--check", required=True)
     p_vn.set_defaults(func=cmd_add_verify_next)
 
-    p_serve = sub.add_parser("serve", help="serve the web interface for one engagement database")
+    p_serve = sub.add_parser("serve", help="serve one engagement locally with terminal pairing")
     p_serve.add_argument("db_path")
-    p_serve.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1; any other value prints a no-authentication warning)")
-    p_serve.add_argument("--port", type=int, default=8090, help="port to bind (default: 8090)")
+    p_serve.add_argument("--host", default="127.0.0.1", help="127.0.0.1 (default) or localhost, both bind IPv4 loopback")
+    p_serve.add_argument("--port", type=int, default=8090, help="port to bind (default: 8090, 0 selects a free port)")
     p_serve.set_defaults(func=cmd_serve)
 
     return parser

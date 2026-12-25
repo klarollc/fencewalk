@@ -144,8 +144,7 @@ holds the rubric packs as data files; `src/fencewalk/fixtures/`
 holds the bundled fixtures: the reference case, wholly fictional,
 with its provenance note (`PROVENANCE.md`), and the others each with
 a scrub audit note (`SCRUB.md`); `tests/` holds stdlib `unittest`
-suites, run from a checkout with
-`PYTHONPATH=src python -m unittest discover -s tests`.
+suites.
 
 ### Engagement registry
 
@@ -744,29 +743,30 @@ computed counts as the CLI, rendered as HTML.
   transformation); a decision never applies anything by itself —
   applying an adjudicated deliverable is always a separate
   explicit submission.
-- **Bounded request checks, not authentication.** The interface
-  has no authentication. As the proportionate control for that,
-  three checks run on every request, at zero dependency cost.
-  First, the Host header must name this server — the bind address
-  or a loopback name (`127.0.0.1`, `localhost`, `::1`) on the
-  bound port — or the request is refused with 403 and nothing is
-  served or written; this defeats DNS rebinding, where a hostile
-  page's own hostname resolves to 127.0.0.1. Second, a form
-  submission whose Origin (or, failing that, Referer) host does
-  not match the Host is refused with 403. Third, every write form
-  carries a random per-process token, held only in the server's
-  memory and never printed; a submission without it is refused
-  with 403 before anything is written (reload the page after a
-  restart). None of this identifies the operator, and it is not a
-  substitute for keeping the server local.
-- **Local by default.** `serve` binds `127.0.0.1:8090`. Binding
-  any other host prints a plain warning at startup: the interface
-  has no authentication, and anyone who can reach the port can
-  read the engagement — and change it through the forms above.
-  Because of the Host check, a non-local bind answers only
-  requests addressed to the bind address itself (or a loopback
-  name): bind the specific interface address you will browse to.
-  A wildcard bind (`0.0.0.0`) answers loopback names only.
+- **Pair from your terminal.** Start `serve` in a controlling
+  terminal. Open the printed URL and enter the code on the next
+  line within five minutes. Only one browser profile can pair per
+  launch. Anyone who sees the code can use it first. Fencewalk
+  checks possession of the code and does not verify OS identity.
+  Without a controlling terminal, startup fails. Redirected output
+  does not receive the code.
+- **End a session** with **Log out** or stop the server with Ctrl+C.
+  A session expires after 30 minutes of inactivity or two hours
+  from pairing, whichever comes first. Restart Fencewalk for a new
+  code if the code or cookie is lost, time runs out, you log out,
+  or you need to switch profiles.
+- **Use a trusted local host.** The default is `127.0.0.1:8090`.
+  Only `127.0.0.1` and `localhost` are accepted as bind inputs.
+  Both serve on IPv4 `127.0.0.1`. Nonlocal and wildcard binds are
+  discontinued. Use the printed address exactly. HTTP cookies are
+  shared across ports on the same host, so another service on
+  `127.0.0.1` can receive the session cookie despite its port-specific
+  name. Run only trusted services there.
+- **Scripts must supply a source.** Pairing requires the exact
+  Origin. Other POSTs require a live session, the form’s CSRF
+  value and a matching Origin, or a same-origin Referer if Origin
+  is absent. Headerless POSTs are refused. Reads and downloads
+  also require the paired session.
 - **Nothing extra to install.** Standard library only, no
   JavaScript, no external assets — the stylesheet is embedded in
   the page. A database with no rubric pack renders with a plain
@@ -778,10 +778,8 @@ computed counts as the CLI, rendered as HTML.
 # Serve an engagement database on http://127.0.0.1:8090/
 fencewalk serve /tmp/eng.db
 
-# Choose the port, or bind another address (prints the no-auth warning);
-# browse to that same address, e.g. http://192.0.2.10:8090/
-fencewalk serve /tmp/eng.db --port 8091
-fencewalk serve /tmp/eng.db --host 192.0.2.10
+# Ask the OS for a free port and open the URL shown in the terminal
+fencewalk serve /tmp/eng.db --port 0
 ```
 
 ## Licence

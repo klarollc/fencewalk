@@ -742,15 +742,27 @@ The web interface serves one engagement database locally:
 fencewalk serve walk.db
 ```
 
-It binds `127.0.0.1:8090` by default. It has no authentication:
-binding any other host prints a plain no-auth warning at startup.
-A request whose Host header does not name the server (its bind
-address or a loopback name, on its port) is refused with 403, a
-form submission whose Origin host does not match the server's
-Host is refused with 403, and every form carries a per-process
-token that a submission must present. The pages are the same store
-and the same computed counts as the CLI, rendered as HTML, with
-no JavaScript.
+Run this in a controlling terminal. Open the URL it prints
+(default `http://127.0.0.1:8090/`) and enter the code from the next
+line within five minutes. Keep it private. The first browser profile
+to pair gets the only session for this launch. Without a controlling
+terminal the command fails, and redirected output contains no code.
+
+Choose **Log out** to revoke access. Sessions expire after 30 idle
+minutes or two hours total. To recover from a lost code, missing
+cookie, timeout or logout, stop the server with Ctrl+C and run the
+command again. Pair with the new code.
+
+Use a trusted machine. Pairing proves access to the terminal code,
+not OS identity. Other services on the same host can receive HTTP
+cookies across ports. Nonlocal and wildcard binds are no longer
+supported. Both `--host localhost` and `--host 127.0.0.1` serve on
+`127.0.0.1`. Use the printed address even with `--port 0`.
+
+Headerless script POSTs are refused. Pairing requires a matching
+Origin. Writes require a session cookie, the form’s CSRF value and
+a matching Origin, with a same-origin Referer accepted only when
+Origin is absent.
 
 ## Keep the engagement in a local registry
 

@@ -9,7 +9,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from fencewalk.__main__ import main
@@ -316,6 +316,55 @@ class DraftTest(FixtureDbTestCase):
 
 
 class PreSlice4DatabaseTest(FixtureDbTestCase):
+    def drop_optional_tables(self, conn):
+        conn.executescript("""
+            DROP TABLE adjudication;
+            DROP TABLE model_run;
+            DROP TABLE packet_record;
+        """)
+
+    def test_optional_reads_leave_the_callers_transaction_open(self):
+        with closing(Store(self.db)) as store:
+            conn = store.conn
+            for legacy in (False, True):
+                if legacy:
+                    self.drop_optional_tables(conn)
+                for read, args, expected in (
+                    (store.get_packet_by_hash, ("missing",), None),
+                    (store.list_packets, (), []),
+                    (store.get_run, (1,), None),
+                    (store.list_runs, (), []),
+                    (store.list_adjudications, (1,), []),
+                ):
+                    with self.subTest(legacy=legacy, method=read.__name__):
+                        conn.execute("BEGIN")
+                        try:
+                            self.assertEqual(read(*args), expected)
+                            self.assertTrue(conn.in_transaction)
+                        finally:
+                            conn.rollback()
+
+    def test_missing_tables_read_empty_until_the_first_write(self):
+        with closing(Store(self.db)) as store:
+            self.drop_optional_tables(store.conn)
+            schema = "SELECT * FROM sqlite_master ORDER BY type, name"
+            before = store.conn.execute(schema).fetchall()
+            self.assertIsNone(store.get_packet_by_hash("hash"))
+            self.assertEqual(store.list_packets(), [])
+            self.assertIsNone(store.get_run(1))
+            self.assertEqual(store.list_runs(), [])
+            self.assertEqual(store.list_adjudications(1), [])
+            self.assertEqual(store.conn.execute(schema).fetchall(), before)
+
+            eng_id = store.get_engagement()["id"]
+            store.record_packet(eng_id, store.default_pack_id(), ASSEMBLED, 100, 10, "hash")
+            self.assertEqual(store.list_packets(), [store.get_packet_by_hash("hash")])
+            run = store.record_run(eng_id, "hash", "Example", ASSEMBLED, "output")
+            self.assertEqual(store.list_runs(), [store.get_run(run)])
+            self.assertEqual(store.list_adjudications(run), [])
+            store.record_adjudication(run, "coverage", "accept", None, ASSEMBLED, "tester")
+            self.assertEqual(store.list_adjudications(run)[0]["decision"], "accept")
+
     def test_packet_and_ingest_work_after_new_tables_are_dropped(self):
         conn = sqlite3.connect(self.db)
         conn.execute("DROP TABLE packet_record")

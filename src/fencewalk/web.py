@@ -10,19 +10,12 @@ history recording. UI-2 adds the model pass and adjudication writes
 the same way — packet assembly (returned as a download), output
 ingest, adjudication decisions, and the apply forms (chain, fix,
 verify-next) plus fix transitions. Those eleven POST routes are the
-only mutations the process can make; every other path still refuses
-POST with 405, and a full GET crawl still leaves the database
+only engagement mutations. A full GET crawl leaves the database
 byte-identical.
 
-Three bounded controls, none of them authentication. Every request,
-on every method, must carry a Host header naming this server — the
-bind host or a loopback name, on the bound port — or it is refused
-with 403 before anything is read or written (this is what defeats DNS
-rebinding). A POST whose Origin (or Referer) host does not match that
-validated Host is refused with 403. And every write form carries a
-per-process token (generated at server creation, held in memory only,
-never printed or logged) that a POST must present, or it is refused
-with 403 before any write runs.
+Only the terminal holder can pair a browser on this trusted loopback
+host. The launch owns one session. Each write additionally requires
+a same-origin source and the nonce from an authenticated form.
 
 Every figure on every page is computed from the store at request time;
 nothing is cached across requests, so a page can never serve stale
@@ -40,12 +33,15 @@ import datetime
 import hashlib
 import hmac
 import html
+import os
 import re
 import secrets
 import sqlite3
-import sys
+import threading
+import time
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode
 
 from .checklist import INSTRUCTIONS, _order_key, select_checks
 from .draft import STUB, split_sections
@@ -64,13 +60,7 @@ from .store import (
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
-# Host-header names always accepted for this server, on the bound
-# port, in addition to the bind host itself.
-LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
-WILDCARD_BIND_HOSTS = ("0.0.0.0", "::")
-
-# The hidden form field that carries the per-process write token.
-TOKEN_FIELD = "token"
+CSRF_FIELD = "csrf"
 MAX_POST_BYTES = 1_048_576
 
 NO_PACK_NOTE = (
@@ -230,23 +220,6 @@ def _esc(text):
 
 def _today():
     return datetime.date.today().isoformat()
-
-
-def startup_warning(host):
-    """The no-authentication warning for a non-local bind, or None.
-
-    UI-0 is read-only, but the warning exists from the first version so
-    the habit is in place before any write surface arrives: served on
-    anything but localhost, this interface lets anyone who can reach
-    the port read the engagement.
-    """
-    if host in LOCAL_HOSTS:
-        return None
-    return (
-        f"warning: serving on {host} — this interface has no"
-        " authentication; anyone who can reach this port can read"
-        " the engagement."
-    )
 
 
 def _checklist_split(store):
@@ -447,7 +420,10 @@ def _page(title, current, checklist_total, body, adj_undecided=None):
         '<div class="layout">\n<nav class="rail">\n'
         '<div class="brand">Fencewalk</div>\n'
         '<div class="railsub">web interface</div>\n'
-        f"{nav}\n</nav>\n<main>\n{body}\n</main>\n</div>\n</body>\n</html>\n"
+        f"{nav}\n"
+        '<form class="write" method="post" action="/logout">'
+        '<button type="submit">Log out</button></form>'
+        f"</nav>\n<main>\n{body}\n</main>\n</div>\n</body>\n</html>\n"
     )
 
 
@@ -1277,84 +1253,21 @@ def _field(form, name, default=None):
     return values[0] if values else default
 
 
-def _host_allowed(host_header, bind_host, bind_port):
-    """Layer 1 of the write and read protection: the Host header.
-
-    The request is allowed only when the Host header's host part is
-    the bind host or a loopback name (127.0.0.1, localhost, ::1) AND
-    its port part equals the bound port. A wildcard bind host
-    (0.0.0.0 or ::) is not a name anyone can address, so it is never
-    allowed as a Host: a wildcard bind answers loopback names only.
-    A missing port counts only
-    when the bound port is 80 or 443. A missing or unparseable Host
-    header is refused. This defeats DNS rebinding: a page served
-    from evil.example that resolves to 127.0.0.1 still sends
-    "Host: evil.example:<port>", and is refused before anything is
-    read or written.
-    """
-    if not host_header:
-        return False
-    try:
-        parts = urlsplit("//" + host_header.strip())
-        hostname = parts.hostname
-        port = parts.port
-    except ValueError:
-        return False
-    if not hostname:
-        return False
-    allowed = {name.lower() for name in LOOPBACK_NAMES}
-    if bind_host:
-        bind_name = bind_host.strip("[]").lower()
-        if bind_name not in WILDCARD_BIND_HOSTS:
-            allowed.add(bind_name)
-    if hostname.lower() not in allowed:
-        return False
-    if port is None:
-        return bind_port in (80, 443)
-    return port == bind_port
-
-
 _WRITE_FORM_OPEN = re.compile(r'(<form class="write" method="post"[^>]*>)')
 
 
-def _inject_token(text, token):
-    """Add the write token as a hidden field to every write form.
+def _inject_csrf(text, csrf):
+    """Add the CSRF nonce as a hidden field to every write form.
 
     Every write form the UI renders opens with
-    '<form class="write" method="post"'; the token goes in right
-    after that opening tag. The token is hex, so it needs no
+    '<form class="write" method="post"'; the nonce goes in right
+    after that opening tag. The nonce is hex, so it needs no
     escaping.
     """
-    if not token:
+    if not csrf:
         return text
-    hidden = f'<input type="hidden" name="{TOKEN_FIELD}" value="{token}">'
+    hidden = f'<input type="hidden" name="{CSRF_FIELD}" value="{csrf}">'
     return _WRITE_FORM_OPEN.sub(lambda m: m.group(1) + hidden, text)
-
-
-def _token_valid(form, token):
-    """Layer 3: the submitted token must equal the server's token."""
-    submitted = _field(form, TOKEN_FIELD)
-    if not submitted or not token:
-        return False
-    return hmac.compare_digest(submitted.encode("utf-8"), token.encode("utf-8"))
-
-
-def _origin_allowed(headers):
-    """The POST origin check. When an Origin header is present, its
-    host must equal the request's Host header; with no Origin, a
-    Referer is checked the same way; with neither (the operator's own
-    scripts), the submission is allowed. This is not authentication —
-    it refuses the drive-by form-post from an unrelated web page while
-    the server is up.
-    """
-    host = headers.get("Host")
-    origin = headers.get("Origin")
-    if origin is not None:
-        return urlparse(origin).netloc == host
-    referer = headers.get("Referer")
-    if referer is not None:
-        return urlparse(referer).netloc == host
-    return True
 
 
 def _return_href(form):
@@ -1818,220 +1731,300 @@ def _is_write_route(path):
     )
 
 
-def make_handler(db_path, bind_host=None, bind_port=None, token=None):
-    """The request handler class for one served database.
+_PAIR_PAGE = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Pair Fencewalk</title>
+<h1>Pair Fencewalk</h1>
+<p>Enter the code from the terminal within 5 minutes. If lost, restart Fencewalk.</p>
+<form method="post" action="/pair" autocomplete="off">
+<label>Pairing code <input type="password" name="code" autocomplete="off" required></label>
+<button type="submit">Pair</button></form></html>"""
 
-    bind_host and bind_port are the server's own authority (the
-    bound port, never 0); every request's Host header is checked
-    against them before anything else happens. token is the
-    per-process write token every POST must carry; it lives in
-    server memory only and is never printed or logged.
-    """
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "Fencewalk"
 
-        def log_message(self, *args):
-            pass
+def _open_terminal():
+    device = "CONOUT$" if os.name == "nt" else "/dev/tty"
+    # Open only an existing device, without creating or truncating a file.
+    return open(device, "w", encoding="utf-8",
+                opener=lambda path, flags: os.open(path, os.O_WRONLY))
 
-        def _send(self, status, content_type, payload, head=False, extra=None):
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
-            # No page may be framed: a framed write form is one
-            # tricked click from a same-origin submission. Sent on
-            # every response, whatever its status.
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header(
-                "Content-Security-Policy", "frame-ancestors 'none'"
-            )
-            for key, value in (extra or {}).items():
-                self.send_header(key, value)
-            self.end_headers()
-            if not head:
-                self.wfile.write(payload)
 
-        def _host_ok(self, head=False):
-            """Layer 1: refuse a foreign Host with 403, nothing served."""
-            if _host_allowed(self.headers.get("Host"), bind_host, bind_port):
-                return True
-            self._send(
-                403, "text/plain; charset=utf-8",
-                (
-                    "403 Forbidden — the request's Host does not name"
-                    " this server; nothing was served or written.\n"
-                ).encode("utf-8"),
-                head,
-            )
-            return False
+def _now():
+    return time.monotonic(), time.time()
 
-        def _handle(self, head=False):
-            if not self._host_ok(head):
-                return
-            parsed = urlparse(self.path)
-            try:
-                if parsed.path == "/report.md":
-                    text, extra = _report_markdown(db_path)
-                    self._send(
-                        200, "text/plain; charset=utf-8",
-                        text.encode("utf-8"), head, extra,
+
+def _elapsed(now, then):
+    # Some monotonic clocks stop while the computer is suspended.
+    return max(now[0] - then[0], now[1] - then[1])
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode()).digest()
+
+
+class _Session:
+    def __init__(self, session_id, now):
+        self.digest = _digest(session_id)
+        self.csrf = secrets.token_hex(32)
+        self.issued = self.active = now
+
+
+class _Server(ThreadingHTTPServer):
+    def __init__(self, db_path, port):
+        self.db_path = db_path
+        self.lock = threading.Lock()
+        self.session = self.pair_digest = None
+        self.now = _now
+        super().__init__(("127.0.0.1", port), _Handler)
+        self.authority = f"127.0.0.1:{self.server_port}"
+        self.cookie_name = f"fw_session_{self.server_port}"
+
+    def server_close(self):
+        with self.lock:
+            self.session = self.pair_digest = None
+        super().server_close()
+
+    def _issue_code(self):
+        try:
+            with _open_terminal() as terminal:
+                if not terminal.isatty():
+                    raise OSError
+                code = secrets.token_urlsafe(24)
+                self.pair_digest = _digest(code)
+                self.deadline = tuple(t + 300 for t in self.now())
+                try:
+                    terminal.write(
+                        f"http://{self.authority}/\n{code}\n"
+                        "Pair within 5 minutes. If lost, restart Fencewalk.\n"
                     )
-                    return
-                status, text = _html_response(
-                    db_path, parsed.path, parse_qs(parsed.query)
-                )
-                text = _inject_token(text, token)
-                self._send(
-                    status, "text/html; charset=utf-8",
-                    text.encode("utf-8"), head,
-                )
-            except Exception:
-                self._send(
-                    500, "text/plain; charset=utf-8",
-                    b"500 Internal Server Error\n", head,
-                )
+                    terminal.flush()
+                finally:
+                    del code
+        except OSError:
+            raise OSError("Fencewalk pairing requires a writable controlling terminal.") from None
 
-        def do_GET(self):
-            self._handle(head=False)
+    def cookie(self, value):
+        return f"{self.cookie_name}={value}; Path=/; HttpOnly; SameSite=Strict"
 
-        def do_HEAD(self):
-            self._handle(head=True)
+    def pair(self, code):
+        with self.lock:
+            now = self.now()
+            if not self.pair_digest or any(t >= d for t, d in zip(now, self.deadline)):
+                self.pair_digest = None
+                return None
+            if not hmac.compare_digest(self.pair_digest, _digest(code)):
+                return None
+            session_id = secrets.token_urlsafe(32)
+            self.session = _Session(session_id, now)
+            self.pair_digest = None
+            return self.cookie(session_id)
 
-        def _refuse(self):
-            if not self._host_ok():
-                return
-            self._send_405()
+    def authenticate(self, headers):
+        """Caller holds lock. Reject ambiguous cookies across all header lines."""
+        session = self.session
+        if session is None:
+            return None
+        now = self.now()
+        if _elapsed(now, session.active) >= 1800 or _elapsed(now, session.issued) >= 7200:
+            self.session = None
+            return None
+        values = []
+        for line in headers.get_all("Cookie", []):
+            for part in line.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == self.cookie_name:
+                    values.append(value)
+        if len(values) == 1 and hmac.compare_digest(session.digest, _digest(values[0])):
+            return session
+        return None
 
-        def _send_405(self):
-            allow = "GET, HEAD"
-            if _is_write_route(urlparse(self.path).path):
-                allow = "GET, HEAD, POST"
-            self._send(
-                405, "text/plain; charset=utf-8",
-                "405 Method Not Allowed\n".encode("utf-8"),
-                extra={"Allow": allow},
-            )
 
-        def do_POST(self):
-            try:
-                self._handle_post()
-            except Exception:
-                self._send(
-                    500, "text/plain; charset=utf-8",
-                    b"500 Internal Server Error\n",
-                )
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "Fencewalk"
 
-        def _handle_post(self):
-            if not self._host_ok():
-                return
-            parsed = urlparse(self.path)
-            if not _origin_allowed(self.headers):
-                self._send(
-                    403, "text/plain; charset=utf-8",
-                    (
-                        "403 Forbidden — the submission's origin does"
-                        " not match this server; nothing was written.\n"
-                    ).encode("utf-8"),
-                )
-                return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
-            if length > MAX_POST_BYTES:
-                self._send_413()
-                return
-            raw = self.rfile.read(min(max(0, length), MAX_POST_BYTES + 1))
-            if len(raw) > MAX_POST_BYTES:
-                self._send_413()
-                return
-            form = parse_qs(
-                raw.decode("utf-8", errors="replace"),
-                keep_blank_values=True,
-            )
-            if not _is_write_route(parsed.path):
-                self._send_405()
-                return
-            if not _token_valid(form, token):
-                self._send(
-                    403, "text/plain; charset=utf-8",
-                    (
-                        "403 Forbidden — the submission's write token is"
-                        " missing or wrong; nothing was written. Reload"
-                        " the page and submit again.\n"
-                    ).encode("utf-8"),
-                )
-                return
-            try:
-                result = _apply_post(db_path, parsed.path, form)
-            except (WebRefusal, InvariantError, sqlite3.Error) as exc:
-                text = _inject_token(_error_response(db_path, str(exc)), token)
-                self._send(
-                    400, "text/html; charset=utf-8", text.encode("utf-8")
-                )
-                return
-            if result is None:
-                self._send_405()
-                return
-            if result[0] == "download":
-                _, filename, text = result
-                self._send(
-                    200, "text/plain; charset=utf-8",
-                    text.encode("utf-8"),
-                    extra={
-                        "Content-Disposition":
-                            f'attachment; filename="{filename}"'
-                    },
-                )
-                return
-            self._send(
-                303, "text/plain; charset=utf-8", b"",
-                extra={"Location": result[1]},
-            )
+    def log_message(self, *args):
+        pass
 
-        def _send_413(self):
-            self.close_connection = True
-            self._send(
-                413, "text/plain; charset=utf-8",
-                b"413 Content Too Large\n",
-            )
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy",
+                         "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+        super().end_headers()
 
-        do_PUT = _refuse
-        do_DELETE = _refuse
-        do_PATCH = _refuse
+    def _send(self, status, text="", extra=None, media="text/plain"):
+        payload = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", media + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
 
-    return Handler
+    def send_error(self, code, message=None, explain=None):
+        # Never reflect the request line, header values or parser diagnostics.
+        self.close_connection = True
+        self._send(code, f"{code} {HTTPStatus(code).phrase}\n")
+
+    def _allowed_authorities(self):
+        if self.server.server_port == 80:
+            return self.server.authority, "127.0.0.1"
+        return (self.server.authority,)
+
+    def _source_ok(self, pairing):
+        origins = self.headers.get_all("Origin", [])
+        allowed = tuple("http://" + host for host in self._allowed_authorities())
+        if origins or pairing:
+            return len(origins) == 1 and origins[0] in allowed
+        refs = self.headers.get_all("Referer", [])
+        if len(refs) != 1 or re.search(r"[\x00-\x20\x7f\\#]", refs[0]):
+            return False
+        return any(
+            refs[0] == origin or refs[0].startswith((origin + "/", origin + "?"))
+            for origin in allowed
+        )
+
+    def _method_error(self, path):
+        allow = "GET, HEAD"
+        if path == "/logout":
+            allow = "POST"
+        elif path == "/pair" or _is_write_route(path):
+            allow += ", POST"
+        self._send(405, "405 Method Not Allowed\n", {"Allow": allow})
+
+    def _dispatch(self):
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0] not in self._allowed_authorities():
+            return self.send_error(403)
+        try:
+            path, _, query = self.path.partition("?")
+            if self.command == "POST":
+                if not self._source_ok(path == "/pair"):
+                    return self.send_error(403)
+                return self._post(path)
+            if self.command not in ("GET", "HEAD") or path == "/logout":
+                return self._method_error(path)
+            if path == "/pair":
+                return self._send(200, _PAIR_PAGE, media="text/html")
+            return self._read(path, query)
+        except ConnectionError:
+            return
+        except Exception:
+            self.send_error(500)
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = _dispatch
+
+    def _read(self, path, query):
+        server = self.server
+        with server.lock:
+            session = server.authenticate(self.headers)
+        if session is None:
+            return self._send(303, extra={"Location": "/pair"})
+        if path == "/report.md":
+            text, extra = _report_markdown(server.db_path)
+            status, media = 200, "text/plain"
+        else:
+            status, text = _html_response(server.db_path, path, parse_qs(query))
+            text = _inject_csrf(text, session.csrf)
+            extra, media = None, "text/html"
+        with server.lock:
+            current = server.authenticate(self.headers)
+            if current is session and self.command == "GET" and status == 200:
+                session.active = server.now()
+        if current is not session:
+            return self._send(303, extra={"Location": "/pair"})
+        self._send(status, text, extra, media)
+
+    def _post(self, path):
+        server = self.server
+        pairing = path == "/pair"
+        if pairing:
+            if "?" in self.path:
+                return self.send_error(400)
+            if (len(self.headers.get_all("Content-Type", [])) != 1 or
+                    self.headers.get_content_type() != "application/x-www-form-urlencoded"):
+                return self.send_error(415)
+        else:
+            if path != "/logout" and not _is_write_route(path):
+                return self._method_error(path)
+            with server.lock:
+                session = server.authenticate(self.headers)
+            if session is None:
+                return self.send_error(403)
+
+        lengths = self.headers.get_all("Content-Length", [] if pairing else ["0"])
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1 or
+                not re.fullmatch("[0-9]+", lengths[0])):
+            return self.send_error(400)
+        digits = lengths[0].lstrip("0") or "0"
+        if len(digits) > 7 or int(digits) > (1024 if pairing else MAX_POST_BYTES):
+            return self.send_error(413)
+        length = int(digits)
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            return self.send_error(400)
+        if pairing:
+            return self._pair(raw)
+        form = parse_qs(raw.decode(errors="replace"), keep_blank_values=True)
+        with server.lock:
+            response = self._write(path, form, session)
+        self._send(*response)
+
+    def _pair(self, raw):
+        try:
+            form = parse_qs(raw.decode("ascii"), strict_parsing=True,
+                            keep_blank_values=True, max_num_fields=1)
+        except ValueError:
+            return self.send_error(400)
+        code = _field(form, "code", "")
+        if not re.fullmatch("[A-Za-z0-9_-]{32}", code):
+            return self.send_error(400)
+        cookie = self.server.pair(code)
+        if cookie is None:
+            return self.send_error(403)
+        self._send(303, extra={"Location": "/", "Set-Cookie": cookie})
+
+    def _write(self, path, form, session):
+        """Under the server lock, return response data without socket I/O."""
+        server = self.server
+        fields = form.pop(CSRF_FIELD, [])
+        if (server.authenticate(self.headers) is not session or len(fields) != 1 or
+                not hmac.compare_digest(fields[0].encode(), session.csrf.encode())):
+            return 403, "403 Forbidden\n"
+        if path == "/logout":
+            server.session = None
+            return 303, "", {"Location": "/pair",
+                             "Set-Cookie": server.cookie("") + "; Max-Age=0"}
+        try:
+            result = _apply_post(server.db_path, path, form)
+        except (WebRefusal, InvariantError, sqlite3.Error) as exc:
+            text = _error_response(server.db_path, str(exc))
+            return 400, _inject_csrf(text, session.csrf), None, "text/html"
+        if result is None:
+            return 405, "405 Method Not Allowed\n", {"Allow": "GET, HEAD, POST"}
+        session.active = server.now()
+        if result[0] == "download":
+            _, filename, text = result
+            return 200, text, {"Content-Disposition": f'attachment; filename="{filename}"'}
+        return 303, "", {"Location": result[1]}
 
 
 def create_server(db_path, host, port):
-    """Bind the server, then give the handler its real authority.
-
-    The handler is built after the bind so it knows the bound port
-    even when port 0 (an ephemeral port) was requested. The write
-    token is generated here, once per server, and held only in the
-    handler class's closure and on the server object (for in-process
-    callers such as the tests); it is never printed or logged.
-    """
-    server = ThreadingHTTPServer((host, port), BaseHTTPRequestHandler)
-    bound_port = server.server_address[1]
-    token = secrets.token_hex(32)
-    server.RequestHandlerClass = make_handler(db_path, host, bound_port, token)
-    server.write_token = token
-    server.daemon_threads = True
+    if host not in LOCAL_HOSTS:
+        raise ValueError("Fencewalk serve accepts only 127.0.0.1 or localhost.")
+    server = _Server(db_path, port)
+    try:
+        server._issue_code()
+    except BaseException:
+        server.server_close()
+        raise
     return server
 
 
 def serve(db_path, host="127.0.0.1", port=8090):
-    server = create_server(db_path, host, port)
-    bound_host, bound_port = server.server_address[:2]
-    print(f"Fencewalk web interface serving {db_path}")
-    print(f"  http://{bound_host}:{bound_port}/")
-    warning = startup_warning(host)
-    if warning is not None:
-        print(warning)
-    sys.stdout.flush()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    with create_server(db_path, host, port) as server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

@@ -7,11 +7,13 @@ render."""
 
 import io
 import re
+import sqlite3
 import tempfile
 import unittest
 import zlib
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from fencewalk.__main__ import main
 from fencewalk.fixture import load_fixture
@@ -142,6 +144,48 @@ class FixturePdfTest(unittest.TestCase):
             self.markdown.encode("utf-8"),
             EXPECTED_REPORT.read_bytes(),
         )
+
+
+class LegacyReportTest(unittest.TestCase):
+    """Exercise both renderers with and without a run to adjudicate."""
+
+    def check_render(self, render, with_run, read_only):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "legacy.db"
+            load_fixture(FIXTURE_DIR, db)
+            if with_run:
+                with closing(Store(db)) as store:
+                    store.record_run(store.get_engagement()["id"], "hash",
+                                     "Example", DATE, "output")
+            expected = render(db)
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("DROP TABLE adjudication")
+                if not with_run:
+                    conn.execute("DROP TABLE model_run")
+                    conn.execute("DROP TABLE packet_record")
+                conn.commit()
+                schema = "SELECT * FROM sqlite_master ORDER BY type, name"
+                before = conn.execute(schema).fetchall()
+
+                # Force SQLite itself to enforce read-only access, even as root.
+                connect = sqlite3.connect
+
+                def open_read_only(path):
+                    return connect(Path(path).as_uri() + "?mode=ro", uri=True)
+
+                guard = patch("fencewalk.store.sqlite3.connect", open_read_only)
+                with guard if read_only else nullcontext():
+                    actual = render(db)
+                self.assertEqual(conn.execute(schema).fetchall(), before)
+                self.assertEqual(actual, expected)
+
+    def test_legacy_reports_preserve_schema(self):
+        for render in (render_report, render_pdf):
+            for with_run in (False, True):
+                for read_only in (False, True):
+                    with self.subTest(renderer=render.__name__, with_run=with_run,
+                                      read_only=read_only):
+                        self.check_render(render, with_run, read_only)
 
 
 class AdjudicationPdfTest(unittest.TestCase):

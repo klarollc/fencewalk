@@ -8,6 +8,7 @@ are refused, and a full crawl leaves the database file byte-identical.
 """
 
 import hashlib
+import io
 import os
 import re
 import sqlite3
@@ -15,46 +16,143 @@ import stat
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
+from http.cookiejar import CookieJar
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from fencewalk import web
 from fencewalk.fixture import load_fixture
 from fencewalk.report import cite_item, gather_report_data
 from fencewalk.store import Store
-from fencewalk.web import _citation_context, create_server, startup_warning
+from fencewalk.web import _citation_context, create_server
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = REPO_ROOT / "src" / "fencewalk" / "fixtures" / "reference-case"
 
 
-def _fetch(url, method="GET", data=None):
-    req = urllib.request.Request(url, method=method, data=data)
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status, resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8")
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+    def close(self):
+        self.output = self.getvalue()
+        super().close()
+
+
+class Clock:
+    def __init__(self):
+        self.elapsed = self.wall = 0
+
+    def __call__(self):
+        return self.elapsed, self.wall
+
+    def advance(self, seconds):
+        self.elapsed += seconds
+        self.wall += seconds
 
 
 class Served:
-    """Serve one database on an ephemeral localhost port."""
+    """Pair through HTTP, or leave the browser explicitly anonymous."""
 
-    def __init__(self, db_path):
-        self.server = create_server(str(db_path), "127.0.0.1", 0)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(
-            target=self.server.serve_forever, daemon=True
+    clients = {}
+
+    def __init__(self, db_path, bind="127.0.0.1", port=0, paired=True, clock=None):
+        self.db_path = Path(db_path)
+        self.terminal = Terminal()
+        self.clock = clock or Clock()
+        self.paired = paired
+        with (
+            patch("fencewalk.web._open_terminal", return_value=self.terminal),
+            patch("fencewalk.web._now", self.clock),
+        ):
+            self.server = create_server(str(db_path), bind, port)
+        self.port = self.server.server_port
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.code = re.search(r"(?m)^[a-zA-Z0-9_-]{32}$", self.terminal.output)[0]
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       args=(0.01,), daemon=True)
+        self.jar = CookieJar()
+        self.opener = urllib.request.build_opener(
+            _NoRedirect, urllib.request.HTTPCookieProcessor(self.jar)
         )
+
+    def checked(self, method, send, *args):
+        """Check every HTTP gate refusal, separate from business-rule errors."""
+        if method != "POST" or not self.db_path.exists():
+            return send(*args)
+        before = self.db_path.read_bytes()
+        with patch.object(web, "_apply_post", wraps=web._apply_post) as apply:
+            response = send(*args)
+        if response[0] in (403, 405, 413, 415):
+            apply.assert_not_called()
+        if response[0] >= 400 and self.db_path.read_bytes() != before:
+            raise AssertionError("refused POST changed the database")
+        return response
+
+    @property
+    def cookie(self):
+        return "; ".join(f"{c.name}={c.value}" for c in self.jar)
 
     def __enter__(self):
         self.thread.start()
-        return f"http://127.0.0.1:{self.port}"
+        self.clients[self.base] = self
+        try:
+            if self.paired:
+                status, self.pair_headers, _ = _request(
+                    self.base + "/pair", "POST", {"code": self.code}
+                )
+                if status != 303:
+                    raise AssertionError(f"pair failed ({status})")
+                self.csrf = re.search(
+                    r'name="csrf" value="([0-9a-f]{64})"', _fetch(self.base + "/")[1]
+                )[1]
+            return self.base
+        except BaseException:
+            self.__exit__()
+            raise
 
     def __exit__(self, *exc):
+        self.clients.pop(self.base)
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
+
+
+def _request(url, method="GET", fields=None, headers=None, data=None):
+    base = "http://" + urllib.parse.urlsplit(url).netloc
+    client = Served.clients[base]
+    headers = dict(headers or {})
+    if method == "POST" and not ({"Origin", "Referer"} & headers.keys()):
+        headers["Origin"] = base
+    if fields is not None:
+        fields = dict(fields)
+        if method == "POST" and client.paired and url != base + "/pair":
+            fields.setdefault("csrf", client.csrf)
+        data = urllib.parse.urlencode(fields, doseq=True).encode()
+    req = urllib.request.Request(url, method=method, data=data, headers=headers)
+    return client.checked(method, _send_request, client, req)
+
+
+def _send_request(client, req):
+    try:
+        resp = client.opener.open(req, timeout=10)
+    except urllib.error.HTTPError as exc:
+        resp = exc
+    with resp:
+        return resp.code, resp.headers, resp.read().decode()
+
+
+def _fetch(url, method="GET", data=None):
+    status, _, body = _request(url, method, data=data)
+    return status, body
 
 
 class FixturePagesTest(unittest.TestCase):
@@ -415,15 +513,14 @@ class PackLessPagesTest(unittest.TestCase):
             self.assertNotIn("Traceback", body)
 
 
-class StartupWarningTest(unittest.TestCase):
-    def test_localhost_binds_do_not_warn(self):
-        self.assertIsNone(startup_warning("127.0.0.1"))
-        self.assertIsNone(startup_warning("localhost"))
+class StartupTest(unittest.TestCase):
+    def test_localhost_normalized(self):
+        with Served("unused", bind="localhost", paired=False) as base:
+            self.assertTrue(base.startswith("http://127.0.0.1:"))
 
-    def test_non_local_bind_warns(self):
-        warning = startup_warning("0.0.0.0")
-        self.assertIsNotNone(warning)
-        self.assertIn("no authentication", warning)
+    def test_non_local_bind_rejected(self):
+        with self.assertRaises(ValueError):
+            create_server("unused", "192.0.2.1", 0)
 
 
 if __name__ == "__main__":

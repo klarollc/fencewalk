@@ -10,84 +10,21 @@ methods, same history, same refusals.
 
 import hashlib
 import http.client
-import threading
 import unittest
-import urllib.error
 import urllib.parse
-import urllib.request
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from fencewalk.fixture import load_pack, validate_pack
 from fencewalk.store import Store
-from fencewalk.web import create_server
+from test_web import Served, _request
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PACK_PATH = REPO_ROOT / "tests" / "fixtures" / "sample-pack.json"
 FLASH_PACK_PATH = REPO_ROOT / "src" / "fencewalk" / "packs" / "flash-20261113-001.json"
 PACK_ID = "sample-wharf-2026"
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
-# The write token of the server most recently entered by Served; a
-# POST carries it unless the caller passes token explicitly (None
-# omits it, a string sends that value instead).
-_SERVED_TOKEN = [None]
-_AUTO = object()
-
-
-def _request(url, method="GET", fields=None, headers=None, token=_AUTO):
-    """One HTTP request that never follows redirects.
-
-    Returns (status, headers, body text). A write's 303 and its
-    Location are part of the behavior under test, so they are read
-    directly rather than followed. A POST carries the served
-    server's write token unless token says otherwise.
-    """
-    data = None
-    if method == "POST" and fields is not None:
-        fields = dict(fields)
-        value = _SERVED_TOKEN[0] if token is _AUTO else token
-        if value is not None:
-            fields["token"] = value
-    if fields is not None:
-        data = urllib.parse.urlencode(fields, doseq=True).encode("utf-8")
-    req = urllib.request.Request(
-        url, method=method, data=data, headers=headers or {}
-    )
-    try:
-        with _OPENER.open(req, timeout=10) as resp:
-            return resp.status, resp.headers, resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.headers, exc.read().decode("utf-8")
-
-
-class Served:
-    """Serve one database on an ephemeral localhost port."""
-
-    def __init__(self, db_path):
-        self.server = create_server(str(db_path), "127.0.0.1", 0)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(
-            target=self.server.serve_forever, daemon=True
-        )
-
-    def __enter__(self):
-        _SERVED_TOKEN[0] = self.server.write_token
-        self.thread.start()
-        return f"http://127.0.0.1:{self.port}"
-
-    def __exit__(self, *exc):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
 
 
 def _scratch_db(tmp):
@@ -437,13 +374,14 @@ class PostBodyLimitTest(unittest.TestCase):
             with served as base:
                 path = "/entry/A1/label"
                 conn = http.client.HTTPConnection("127.0.0.1", served.port, timeout=5)
-                try:
-                    conn.request("POST", path, headers={"Content-Length": "1048577"})
+                with closing(conn), patch("fencewalk.web._apply_post") as apply:
+                    conn.request("POST", path, headers={
+                        "Content-Length": "1048577", "Origin": base, "Cookie": served.cookie,
+                    })
                     with conn.getresponse() as response:
                         self.assertEqual(response.status, 413)
                         response.read()
-                finally:
-                    conn.close()
+                    apply.assert_not_called()
                 self.assertEqual(db_path.read_bytes(), before)
                 status, _, _ = _request(
                     base + path, method="POST",
@@ -495,7 +433,7 @@ class OriginCheckTest(unittest.TestCase):
                 self.assertEqual(status, 303)
             self.assertEqual(_entry(db_path, "A1")["label"], "VERIFIED")
 
-    def test_no_origin_headers_is_allowed(self):
+    def test_browser_supplies_origin_by_default(self):
         with TemporaryDirectory() as tmp:
             db_path = _scratch_db(tmp)
             with Served(db_path) as base:

@@ -227,13 +227,8 @@ CREATE TABLE IF NOT EXISTS model_run (
     raw_output    TEXT NOT NULL
 );
 """
-"""The slice-4 tables, created lazily by the model-pass store methods.
-
-SCHEMA is applied only when a database is created, so a database built
-by slices 1-3 has no packet_record or model_run table. The model-pass
-methods create both with IF NOT EXISTS before touching them, which lets
-an older database work with the slice-4 commands with no migration
-step."""
+"""The slice-4 tables. On databases built by slices 1-3, reads
+return empty results until a packet or run write creates both tables."""
 
 ADJUDICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS adjudication (
@@ -246,10 +241,8 @@ CREATE TABLE IF NOT EXISTS adjudication (
     actor    TEXT NOT NULL
 );
 """
-"""The slice-5 table, created lazily by the adjudication store methods,
-for the same reason as MODEL_PASS_SCHEMA: a database built by slices 1-4
-has no adjudication table, and the slice-5 commands create it with
-IF NOT EXISTS before touching it."""
+"""The slice-5 table. On databases built by slices 1-4, reads
+return no events until the first adjudication write creates the table."""
 
 PROBE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS probe_result (
@@ -320,6 +313,13 @@ class Store:
             for table, column, _decl in ADDED_COLUMNS
         }
         self._migrated = False
+
+    def _has_table(self, table):
+        """Check for an optional table without creating it or committing."""
+        return self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone() is not None
 
     def _probe_column(self, table, column):
         names = [
@@ -1050,14 +1050,16 @@ class Store:
 
     def get_packet_by_hash(self, sha256):
         """The recorded packet with this SHA-256, or None."""
-        self._ensure_model_pass_tables()
+        if not self._has_table("packet_record"):
+            return None
         row = self.conn.execute(
             "SELECT * FROM packet_record WHERE sha256 = ?", (sha256,)
         ).fetchone()
         return self._packet_dict(row) if row else None
 
     def list_packets(self):
-        self._ensure_model_pass_tables()
+        if not self._has_table("packet_record"):
+            return []
         rows = self.conn.execute(
             "SELECT * FROM packet_record ORDER BY id"
         ).fetchall()
@@ -1084,14 +1086,16 @@ class Store:
 
     def get_run(self, run_id):
         """One stored model run (with its raw output), or None."""
-        self._ensure_model_pass_tables()
+        if not self._has_table("model_run"):
+            return None
         row = self.conn.execute(
             "SELECT * FROM model_run WHERE id = ?", (run_id,)
         ).fetchone()
         return dict(row) if row else None
 
     def list_runs(self):
-        self._ensure_model_pass_tables()
+        if not self._has_table("model_run"):
+            return []
         rows = self.conn.execute(
             "SELECT * FROM model_run ORDER BY id"
         ).fetchall()
@@ -1171,11 +1175,7 @@ class Store:
         """Every probe recorded for a pack, ordered by item, then date,
         then record order. A read only: a database from before the
         probe_result table has no probes, and the table is not created."""
-        present = self.conn.execute(
-            "SELECT 1 FROM sqlite_master"
-            " WHERE type = 'table' AND name = 'probe_result'"
-        ).fetchone()
-        if present is None:
+        if not self._has_table("probe_result"):
             return []
         rows = self.conn.execute(
             "SELECT * FROM probe_result WHERE pack_id = ?"
@@ -1186,7 +1186,8 @@ class Store:
 
     def list_adjudications(self, run_id):
         """Every adjudication event recorded for a run, in record order."""
-        self._ensure_adjudication_table()
+        if not self._has_table("adjudication"):
+            return []
         rows = self.conn.execute(
             "SELECT * FROM adjudication WHERE run_id = ? ORDER BY id",
             (run_id,),
